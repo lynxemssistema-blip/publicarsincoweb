@@ -18,6 +18,7 @@ const tenantMiddleware = async (req, res, next) => {
     if (
         pathStr.includes('/api/login') ||
         pathStr.includes('/api/admin/login') ||
+        pathStr.startsWith('/api/cadastro/') ||
         pathStr.includes('/api/test-tag-os') ||
         pathStr.includes('public')
     ) {
@@ -33,6 +34,14 @@ const tenantMiddleware = async (req, res, next) => {
         const decoded = jwt.verify(token, JWT_SECRET);
         const tenantDbName = decoded.dbName;
 
+        // 1º acesso com senha provisória: só é permitido trocar a senha
+        if (decoded.mustChangePassword && !pathStr.startsWith('/api/usuario/trocar-senha')) {
+            return res.status(403).json({
+                success: false,
+                code: 'MUST_CHANGE_PASSWORD',
+                message: 'É necessário trocar a senha provisória antes de continuar.'
+            });
+        }
         if (!tenantDbName) {
             return res.status(403).json({ success: false, message: 'Contexto de banco de dados não encontrado no token' });
         }

@@ -177,9 +177,20 @@ function AppContent() {
           savedMenu = savedMenu.filter(item => item.id !== 'login' && item.label?.toLowerCase() !== 'login' && item.id !== 'criar-ordem-servico');
 
           let finalMenu = savedMenu;
+          // Item "Solicitações de Cadastro": sempre disponível para superadmin (o menu salvo no banco não o conhece)
+          if (isSuperUser && !JSON.stringify(savedMenu).includes('"solicitacoes-cadastro"')) {
+            const solItem = defaultMenuItems.find(item => item.id === 'solicitacoes-cadastro');
+            if (solItem) {
+              const saIdx = savedMenu.findIndex(item => item.id === 'superadmin');
+              finalMenu = saIdx >= 0
+                ? [...savedMenu.slice(0, saIdx + 1), solItem, ...savedMenu.slice(saIdx + 1)]
+                : [...savedMenu, solItem];
+            }
+          }
           if (!isSuperUser) {
             finalMenu = savedMenu.filter(item =>
               item.id !== 'superadmin' &&
+              item.id !== 'solicitacoes-cadastro' &&
               !(item.id === 'controle-expedicao' && user.dbName !== 'lynxlocal' && user.dbName !== 'alfatec2') &&
               !(item.id === 'teste-final-montagem' && user.dbName !== 'lynxlocal' && user.dbName !== 'alfatec2')
             );
@@ -198,6 +209,7 @@ function AppContent() {
             // Qualquer outro usuário: menu sem SuperAdmin
             const filtered = defaultMenuItems.filter(item =>
               item.id !== 'superadmin' &&
+              item.id !== 'solicitacoes-cadastro' &&
               item.id !== 'tipos-transporte' &&
               item.id !== 'recursos-fabricacao' &&
               !(item.id === 'controle-expedicao' && user.dbName !== 'lynxlocal' && user.dbName !== 'alfatec2') &&
@@ -220,6 +232,7 @@ function AppContent() {
         }
         const filtered = defaultMenuItems.filter(item => {
           if (item.id === 'superadmin') return false;
+          if (item.id === 'solicitacoes-cadastro') return false;
           if (item.id === 'tipos-transporte') return false;
           if (item.id === 'recursos-fabricacao') return false;
           if (item.id === 'criar-ordem-servico') return false;
@@ -418,6 +431,8 @@ function AppContent() {
       }
       case 'superadmin':
         return <SuperadminPage />;
+      case 'solicitacoes-cadastro':
+        return <SuperadminPage defaultTab="solicitacoes" />;
       case 'login':
         return <LoginAcessoPage />;
       case 'blockset':

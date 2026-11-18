@@ -61,6 +61,7 @@ export const defaultMenuItems: MenuItem[] = [
         ]
     },
     { id: 'superadmin', icon: 'ShieldAlert', label: 'Superadmin', href: '/superadmin' },
+  { id: 'solicitacoes-cadastro', icon: 'ShieldAlert', label: 'Solicitações de Cadastro', href: '/solicitacoes-cadastro' },
     { id: 'tarefas', icon: 'ListTodo', label: 'Tarefas', href: '/tarefas' },
     { id: 'teste-final-montagem', icon: 'ClipboardCheck', label: 'Teste Final Montagem', href: '/teste-final-montagem' },
 

@@ -4,14 +4,14 @@ import { Database, Save, AlertTriangle, ShieldCheck, RefreshCcw, Server, Users, 
 import { useToast } from '../contexts/ToastContext';
 
 interface SuperadminPageProps {
- defaultTab?: 'config' | 'tenants' | 'schema' | 'users';
+ defaultTab?: 'config' | 'tenants' | 'schema' | 'users' | 'solicitacoes';
 }
 
 export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageProps) {
  const { addToast } = useToast();
  const [isAuthenticated, setIsAuthenticated] = useState(false);
  const [loading, setLoading] = useState(false);
- const [activeTab, setActiveTab] = useState<'config' | 'tenants' | 'schema' | 'users' | 'audit'>(defaultTab);
+ const [activeTab, setActiveTab] = useState<'config' | 'tenants' | 'schema' | 'users' | 'audit' | 'solicitacoes'>(defaultTab);
 
  // Auth State
  const [username, setUsername] = useState('');
@@ -56,6 +56,17 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  const [auditLogs, setAuditLogs] = useState<Record<string, unknown>[]>([]);
  const [loadingAudit, setLoadingAudit] = useState(false);
  const [auditHoras, setAuditHoras] = useState(24);
+
+ // Solicitações de cadastro (clientes que pediram acesso pela tela de login)
+ interface Solicitacao {
+ id: number; nome_empresa: string; responsavel?: string; email: string; telefone?: string; cnpj?: string;
+ status: 'PENDENTE' | 'APROVADA' | 'REJEITADA' | 'AGUARDANDO_BANCO' | 'DUPLICADA' | 'PROCESSANDO'; email_confirmado: number; login_criado?: string;
+ email_credenciais_enviado: number; observacao?: string; criado_em: string;
+ }
+ const [solicitacoes, setSolicitacoes] = useState<Solicitacao[]>([]);
+ const [smtpOk, setSmtpOk] = useState(true);
+ const [loadingSolic, setLoadingSolic] = useState(false);
+ const [solicitacaoAtiva, setSolicitacaoAtiva] = useState<Solicitacao | null>(null);
 
  useEffect(() => {
  const sincoUserRaw = localStorage.getItem('sinco_user');
@@ -259,6 +270,123 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  }
  };
 
+ const fetchSolicitacoes = async () => {
+ const token = localStorage.getItem('superadmin_token');
+ if (!token) return;
+ setLoadingSolic(true);
+ try {
+ const res = await fetch('/api/admin/solicitacoes', { headers: { 'Authorization': `Bearer ${token}` } });
+ const data = await res.json();
+ if (data.success) {
+ setSolicitacoes(data.data || []);
+ setSmtpOk(!!data.smtpConfigurado);
+ } else {
+ addToast({ type: 'error', message: data.message || 'Erro ao carregar solicitações' });
+ }
+ } catch {
+ addToast({ type: 'error', message: 'Erro ao carregar solicitações' });
+ } finally {
+ setLoadingSolic(false);
+ }
+ };
+
+ useEffect(() => {
+ if (isAuthenticated && activeTab === 'solicitacoes') fetchSolicitacoes();
+ // eslint-disable-next-line react-hooks/exhaustive-deps
+ }, [isAuthenticated, activeTab]);
+
+ const excluirSolicitacao = async (s: Solicitacao) => {
+ const aviso = s.status === 'APROVADA'
+ ? `Excluir o registro do pedido de "${s.nome_empresa}"?\n\nAtenção: o banco e o login já criados para este cliente NÃO serão apagados, apenas o registro do pedido.`
+ : `Excluir o pedido de inclusão de "${s.nome_empresa}" (${s.email})?`;
+ if (!confirm(aviso)) return;
+ const token = localStorage.getItem('superadmin_token');
+ try {
+ const res = await fetch(`/api/admin/solicitacoes/${s.id}`, {
+ method: 'DELETE',
+ headers: { 'Authorization': `Bearer ${token}` }
+ });
+ const data = await res.json();
+ addToast({ type: data.success ? 'success' : 'error', message: data.message });
+ if (data.success) {
+ if (solicitacaoAtiva?.id === s.id) setSolicitacaoAtiva(null);
+ fetchSolicitacoes();
+ }
+ } catch {
+ addToast({ type: 'error', message: 'Erro ao excluir pedido' });
+ }
+ };
+
+ const reprocessarSolicitacao = async (s: Solicitacao) => {
+ const token = localStorage.getItem('superadmin_token');
+ setLoadingSolic(true);
+ try {
+ const res = await fetch(`/api/admin/solicitacoes/${s.id}/reprocessar`, {
+ method: 'POST',
+ headers: { 'Authorization': `Bearer ${token}` }
+ });
+ const data = await res.json();
+ addToast({ type: data.success ? (data.emailEnviado ? 'success' : 'warning') : 'error', message: data.message });
+ if (data.success && !data.emailEnviado) {
+ alert(`E-mail NÃO enviado. Informe manualmente ao cliente:\n\nLogin: ${data.login}\nSenha provisória: ${data.senhaProvisoria}\n\n(O cliente será obrigado a trocar a senha no primeiro acesso.)`);
+ }
+ } catch {
+ addToast({ type: 'error', message: 'Erro ao reprocessar solicitação' });
+ } finally {
+ setLoadingSolic(false);
+ fetchSolicitacoes();
+ }
+ };
+
+ const iniciarAprovacao = (s: Solicitacao) => {
+ setSolicitacaoAtiva(s);
+ setNewTenant(prev => ({ ...prev, nome_cliente: s.nome_empresa }));
+ setActiveTab('tenants');
+ addToast({ type: 'info', message: `Informe os dados do banco (UOL) de "${s.nome_empresa}" e clique em Cadastrar e Inicializar.` });
+ };
+
+ const rejeitarSolicitacao = async (s: Solicitacao) => {
+ const motivo = prompt(`Rejeitar a solicitação de "${s.nome_empresa}"? Informe o motivo (opcional):`);
+ if (motivo === null) return;
+ const token = localStorage.getItem('superadmin_token');
+ try {
+ const res = await fetch(`/api/admin/solicitacoes/${s.id}/rejeitar`, {
+ method: 'POST',
+ headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+ body: JSON.stringify({ motivo })
+ });
+ const data = await res.json();
+ addToast({ type: data.success ? 'success' : 'error', message: data.message });
+ if (data.success) fetchSolicitacoes();
+ } catch {
+ addToast({ type: 'error', message: 'Erro ao rejeitar solicitação' });
+ }
+ };
+
+ const concluirSolicitacao = async (s: Solicitacao, idConexao: number) => {
+ const token = localStorage.getItem('superadmin_token');
+ try {
+ const res = await fetch(`/api/admin/solicitacoes/${s.id}/concluir`, {
+ method: 'POST',
+ headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+ body: JSON.stringify({ id_conexao: idConexao })
+ });
+ const data = await res.json();
+ if (data.success) {
+ addToast({ type: data.emailEnviado ? 'success' : 'warning', message: data.message });
+ if (!data.emailEnviado) {
+ alert(`E-mail NÃO enviado. Informe manualmente ao cliente:\n\nLogin: ${data.login}\nSenha provisória: ${data.senhaProvisoria}\nE-mail: ${data.email}\n\n(O cliente será obrigado a trocar a senha no primeiro acesso.)`);
+ }
+ setSolicitacaoAtiva(null);
+ fetchSolicitacoes();
+ } else {
+ addToast({ type: 'error', message: data.message || 'Banco cadastrado, mas falhou ao concluir a solicitação.' });
+ }
+ } catch {
+ addToast({ type: 'error', message: 'Banco cadastrado, mas falhou ao concluir a solicitação.' });
+ }
+ };
+
  const handleAddTenant = async () => {
  const token = localStorage.getItem('superadmin_token');
  if (!token) return;
@@ -280,11 +408,15 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  const data = await res.json();
  if (data.success) {
  addToast({ type: 'success', message: data.message || 'Banco cadastrado com sucesso' });
+ const solAtiva = solicitacaoAtiva;
  setNewTenant({
  nome_cliente: '', db_host: '', db_user: '', db_pass: '', db_name: '', db_port: 3306, copia_banco_dados: '',
  auto_clonar: true
  });
  fetchTenants(token);
+ if (solAtiva && data.id) {
+ await concluirSolicitacao(solAtiva, data.id);
+ }
  } else {
  addToast({ type: 'error', message: data.message });
  }
@@ -648,6 +780,9 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  <button onClick={() => setActiveTab('tenants')} className={`flex-1 min-w-[150px] py-2.5 text-xs font-medium rounded-lg transition-all ${activeTab === 'tenants' ? 'bg-white text-[#32423D] shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
  <div className="flex items-center justify-center gap-2"><Server size={14} /> Gestão de Bancos</div>
  </button>
+ <button onClick={() => { setActiveTab('solicitacoes'); fetchSolicitacoes(); }} className={`flex-1 min-w-[150px] py-2.5 text-xs font-medium rounded-lg transition-all ${activeTab === 'solicitacoes' ? 'bg-white text-emerald-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
+ <div className="flex items-center justify-center gap-2"><Plus size={14} /> Solicitações de Cadastro{solicitacoes.filter(x => x.status === 'PENDENTE').length > 0 ? ` (${solicitacoes.filter(x => x.status === 'PENDENTE').length})` : ''}</div>
+ </button>
  <button onClick={() => setActiveTab('users')} className={`flex-1 min-w-[150px] py-2.5 text-xs font-medium rounded-lg transition-all ${activeTab === 'users' ? 'bg-white text-[#32423D] shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
  <div className="flex items-center justify-center gap-2"><Users size={14} /> Usuários Globais</div>
  </button>
@@ -662,8 +797,76 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  </button>
  </div>
 
+ {activeTab === 'solicitacoes' && (
+ <div className="space-y-4 animate-fade-in">
+ <div className="bg-white p-4 rounded-md shadow-sm border border-gray-200">
+ <div className="flex items-center justify-between mb-3">
+ <h3 className="text-base font-semibold text-gray-800">Solicitações de Cadastro de Clientes</h3>
+ <button onClick={fetchSolicitacoes} disabled={loadingSolic} className="px-3 py-1.5 text-xs font-semibold rounded border border-gray-300 bg-gray-50 hover:bg-gray-100 flex items-center gap-1.5">
+ <RefreshCcw size={13} className={loadingSolic ? 'animate-spin' : ''} /> Atualizar
+ </button>
+ </div>
+ {!smtpOk && (
+ <div className="mb-3 p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-900">
+ <strong>Envio de e-mail não configurado</strong> (variáveis SMTP_HOST, SMTP_USER, SMTP_PASS e SMTP_FROM no servidor). Ao concluir um cadastro, o login e a senha serão exibidos aqui para você enviar manualmente ao cliente.
+ </div>
+ )}
+ <div className="overflow-x-auto">
+ <table className="w-full text-xs text-left">
+ <thead className="bg-gray-50 text-gray-500 uppercase">
+ <tr>
+ <th className="p-2">Data</th><th className="p-2">Empresa</th><th className="p-2">E-mail</th><th className="p-2">Contato</th>
+ <th className="p-2">Status</th><th className="p-2">Login criado</th><th className="p-2 text-right">Ações</th>
+ </tr>
+ </thead>
+ <tbody>
+ {solicitacoes.length === 0 && (
+ <tr><td colSpan={7} className="p-6 text-center text-gray-400">Nenhuma solicitação encontrada.</td></tr>
+ )}
+ {solicitacoes.map(s => (
+ <tr key={s.id} className="border-t border-gray-100">
+ <td className="p-2 whitespace-nowrap">{new Date(s.criado_em).toLocaleString('pt-BR')}</td>
+ <td className="p-2 font-semibold text-gray-800">{s.nome_empresa}{s.cnpj ? <div className="font-normal text-gray-400">{s.cnpj}</div> : null}</td>
+ <td className="p-2">{s.email}<div className={s.email_confirmado ? 'text-emerald-600' : 'text-amber-600'}>{s.email_confirmado ? '✔ e-mail confirmado' : 'e-mail não confirmado'}</div></td>
+ <td className="p-2">{s.responsavel || '-'}{s.telefone ? <div className="text-gray-400">{s.telefone}</div> : null}</td>
+ <td className="p-2">
+ <span className={`px-2 py-0.5 rounded-full font-semibold ${s.status === 'APROVADA' ? 'bg-emerald-100 text-emerald-800' : s.status === 'REJEITADA' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}`}>{s.status === 'AGUARDANDO_BANCO' ? 'AGUARDANDO BANCO' : s.status}</span>
+ {(s.status === 'AGUARDANDO_BANCO' || s.status === 'DUPLICADA') && s.observacao && <div className="text-gray-500 mt-1 max-w-[220px] whitespace-normal">{s.observacao}</div>}
+ {s.status === 'APROVADA' && !s.email_credenciais_enviado && <div className="text-amber-600 mt-1">e-mail não enviado</div>}
+ </td>
+ <td className="p-2">{s.login_criado || '-'}</td>
+ <td className="p-2 text-right">
+ <div className="flex flex-wrap justify-end gap-1.5 min-w-[200px]">
+ {(s.status === 'PENDENTE' || s.status === 'AGUARDANDO_BANCO') && (
+ <>
+ <button onClick={() => reprocessarSolicitacao(s)} className="px-2.5 py-1.5 rounded bg-[#32423D] text-white font-semibold hover:bg-[#32423D]/90">Tentar novamente</button>
+ <button onClick={() => iniciarAprovacao(s)} className="px-2.5 py-1.5 rounded border border-gray-300 font-semibold hover:bg-gray-50">Banco manual</button>
+ <button onClick={() => rejeitarSolicitacao(s)} className="px-2.5 py-1.5 rounded border border-amber-300 text-amber-700 font-semibold hover:bg-amber-50">Rejeitar</button>
+ </>
+ )}
+ <button onClick={() => excluirSolicitacao(s)} title="Excluir este pedido de inclusão" className="px-2.5 py-1.5 rounded border border-red-300 text-red-600 font-semibold hover:bg-red-50 flex items-center gap-1"><Trash2 size={12} /> Excluir</button>
+ </div>
+ </td>
+ </tr>
+ ))}
+ </tbody>
+ </table>
+ </div>
+ </div>
+ </div>
+ )}
+
  {activeTab === 'tenants' && (
  <div className="space-y-4 animate-fade-in">
+ {solicitacaoAtiva && (
+ <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-md text-xs text-emerald-900 flex items-center justify-between gap-3">
+ <span>
+ Cadastrando banco para a solicitação de <strong>{solicitacaoAtiva.nome_empresa}</strong> ({solicitacaoAtiva.email}).
+ Ao concluir, será criado o login <strong>admin.{'<empresa>'}</strong> com senha provisória e enviado ao e-mail do cliente.
+ </span>
+ <button onClick={() => setSolicitacaoAtiva(null)} className="px-2 py-1 rounded border border-emerald-300 hover:bg-emerald-100 font-semibold">Cancelar vínculo</button>
+ </div>
+ )}
  {/* Add Tenant Form */}
  <div className="bg-white p-4 rounded-md shadow-sm border border-gray-200">
  <h3 className="text-base font-semibold mb-3 flex items-center gap-2 text-gray-800"><Plus size={15} className="text-[#32423D]" /> Cadastrar Novo Banco de Cliente</h3>

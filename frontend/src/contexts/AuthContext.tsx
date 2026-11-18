@@ -11,6 +11,7 @@ export interface User {
     dbName?: string;
     setor?: string;
     mapaProducao?: string;
+    mustChangePassword?: boolean;
 }
 
 interface AuthContextType {

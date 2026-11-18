@@ -2252,7 +2252,8 @@ app.post('/api/login', loginLimiter, async (req, res) => {
                     nomeCompleto: user.NomeCompleto,
                     dbName: banco,
                     isSuperadmin: isSuperFinal,
-                    tenantId: centralAuth?.tenantConfig?.id
+                    tenantId: centralAuth?.tenantConfig?.id,
+                    ...(String(user.TrocarSenha || '').toUpperCase() === 'S' ? { mustChangePassword: true } : {})
                 }, JWT_SECRET, { expiresIn: '12h' });
 
                 let clientName = banco;
@@ -2280,7 +2281,8 @@ app.post('/api/login', loginLimiter, async (req, res) => {
                         isSuperadmin: isSuperFinal,
                         superadmin: isSuperFinal ? 'S' : 'N',
                         clientName: '', 
-                        dbName: banco
+                        dbName: banco,
+                        mustChangePassword: String(user.TrocarSenha || '').toUpperCase() === 'S'
                     }
                 });
             } else {
@@ -2324,7 +2326,8 @@ app.post('/api/login', loginLimiter, async (req, res) => {
                             nomeCompleto: user.NomeCompleto,
                             dbName: centralAuth.tenantConfig.database,
                             isSuperadmin: centralAuth.isSuperadmin,
-                            tenantId: centralAuth.tenantConfig.id
+                            tenantId: centralAuth.tenantConfig.id,
+                            ...(String(user.TrocarSenha || '').toUpperCase() === 'S' ? { mustChangePassword: true } : {})
                         }, JWT_SECRET, { expiresIn: '12h' });
 
                         recordLoginAudit(login, centralAuth.tenantConfig.database, centralAuth.clientName, getClientIp(req)).catch(() => {});
@@ -2341,7 +2344,8 @@ app.post('/api/login', loginLimiter, async (req, res) => {
                                 isSuperadmin: centralAuth.isSuperadmin,
                                 superadmin: centralAuth.superadmin,
                                 clientName: centralAuth.clientName,
-                                dbName: centralAuth.tenantConfig.database
+                                dbName: centralAuth.tenantConfig.database,
+                                mustChangePassword: String(user.TrocarSenha || '').toUpperCase() === 'S'
                             }
                         });
                     } else {
@@ -2485,6 +2489,9 @@ const authenticateAdmin = (req, res, next) => {
         return res.status(401).json({ success: false, message: 'Sessão de Superadmin inválida ou expirada' });
     }
 };
+
+// Cadastro de novos clientes (solicitação pública, aprovação do SuperAdmin, troca de senha no 1º acesso)
+require('./cadastroCliente')(app, { CENTRAL_DB_CONFIG, authenticateAdmin, pool, jwt, JWT_SECRET, criarBancoTenant });
 
 // Admin Check Auth Route for Frontend
 app.get('/api/admin/check-auth', authenticateAdmin, (req, res) => {
@@ -2724,11 +2731,13 @@ app.post('/api/admin/databases/test-connection', authenticateAdmin, async (req, 
 });
 
 // Add/Update Tenant Database (with connection validation and automatic schema cloning)
-app.post('/api/admin/databases', authenticateAdmin, async (req, res) => {
-    const { nome_cliente, db_host, db_user, db_pass, db_name, db_port, copia_banco_dados, auto_clonar } = req.body;
+// Cria/registra um banco de cliente (valida conexão, grava em conexoes_bancos e clona a estrutura do modelo).
+// Usada pela tela SuperAdmin e pelo cadastro automático de clientes. Retorna { status, json }.
+async function criarBancoTenant(body) {
+    const { nome_cliente, db_host, db_user, db_pass, db_name, db_port, copia_banco_dados, auto_clonar } = body;
     
     if (!nome_cliente || !db_host || !db_user || !db_name) {
-        return res.status(400).json({ success: false, message: 'Preencha os campos obrigatórios: Nome do Cliente, Host, Banco e Usuário.' });
+        return { status: 400, json: { success: false, message: 'Preencha os campos obrigatórios: Nome do Cliente, Host, Banco e Usuário.' } };
     }
 
     const port = db_port || 3306;
@@ -2750,12 +2759,14 @@ app.post('/api/admin/databases', authenticateAdmin, async (req, res) => {
         let errorMsg = `Não foi possível conectar ao banco de dados: ${connErr.message}`;
         if (connErr.code === 'ER_ACCESS_DENIED_ERROR') {
             errorMsg = 'Acesso negado: Usuário ou senha incorretos para o banco na UOL Host.';
+        } else if (connErr.code === 'ER_DBACCESS_DENIED_ERROR') {
+            errorMsg = `O usuário '${db_user}' não tem permissão no banco '${db_name}' (ou o banco não existe com esse nome exato). Na UOL Host, crie o banco e associe o usuário a ele com permissão total.`;
         } else if (connErr.code === 'ER_BAD_DB_ERROR') {
             errorMsg = `O banco de dados '${db_name}' não foi encontrado na UOL Host. Crie-o primeiro no painel da UOL.`;
         } else if (connErr.code === 'ENOTFOUND' || connErr.code === 'ETIMEDOUT') {
             errorMsg = `Não foi possível conectar ao Host '${db_host}'. Verifique o endereço digitado.`;
         }
-        return res.status(400).json({ success: false, message: errorMsg });
+        return { status: 400, json: { success: false, message: errorMsg } };
     }
 
     try {
@@ -2916,18 +2927,26 @@ app.post('/api/admin/databases', authenticateAdmin, async (req, res) => {
             }
         }
 
-        res.json({
-            success: true,
-            message: `Banco cadastrado com sucesso!${cloneSummary}`,
-            id: newDbId
-        });
+        return {
+            status: 200,
+            json: {
+                success: true,
+                message: `Banco cadastrado com sucesso!${cloneSummary}`,
+                id: newDbId
+            }
+        };
 
     } catch (error) {
         console.error('Error saving database:', error);
-        res.status(500).json({ success: false, message: 'Erro ao cadastrar banco: ' + error.message });
+        return { status: 500, json: { success: false, message: 'Erro ao cadastrar banco: ' + error.message } };
     } finally {
         if (targetConn) await targetConn.end();
     }
+}
+
+app.post('/api/admin/databases', authenticateAdmin, async (req, res) => {
+    const r = await criarBancoTenant(req.body || {});
+    res.status(r.status).json(r.json);
 });
 
 // Toggle Tenant Database Status (Ativo/Inativo)

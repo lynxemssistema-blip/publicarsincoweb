@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { User, Lock, Loader2, ArrowRight, ShieldCheck } from 'lucide-react';
+import { User, Lock, Loader2, ArrowRight, ShieldCheck, Mail, Building2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 
@@ -12,6 +12,90 @@ export default function LoginPage() {
  const [password, setPassword] = useState('');
  const [loading, setLoading] = useState(false);
  const inputRef = useRef<HTMLInputElement>(null);
+
+ // Cliente já cadastrado x Ainda não sou cadastrado
+ const [modo, setModo] = useState<'login' | 'cadastro'>('login');
+ const [cadastro, setCadastro] = useState({ nome_empresa: '', responsavel: '', email: '', telefone: '', cnpj: '', website: '' });
+ const [cadastroEnviado, setCadastroEnviado] = useState(false);
+ const [cadastroMsg, setCadastroMsg] = useState('');
+
+ // Troca obrigatória da senha provisória (1º acesso)
+ const [pendente, setPendente] = useState<{ user: any; token: string } | null>(null);
+ const [novaSenha, setNovaSenha] = useState('');
+ const [confirmaSenha, setConfirmaSenha] = useState('');
+
+ const handleCadastro = async (e: React.FormEvent) => {
+ e.preventDefault();
+ if (cadastro.nome_empresa.trim().length < 3) {
+ addToast({ type: 'error', title: 'Atenção', message: 'Informe o nome da empresa' });
+ return;
+ }
+ if (cadastro.responsavel.trim().length < 3) {
+ addToast({ type: 'error', title: 'Atenção', message: 'Informe o nome do responsável' });
+ return;
+ }
+ if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cadastro.email.trim())) {
+ addToast({ type: 'error', title: 'Atenção', message: 'Informe um e-mail válido' });
+ return;
+ }
+ setLoading(true);
+ try {
+ const res = await fetch('/api/cadastro/solicitar', {
+ method: 'POST',
+ headers: { 'Content-Type': 'application/json' },
+ body: JSON.stringify(cadastro)
+ });
+ const data = await res.json();
+ if (data.success && data.status === 'CRIADO' && data.token) {
+ // Ambiente criado: o cliente já entra, mas antes define a nova senha (1º acesso obrigatório)
+ setPassword(data.senhaProvisoria || 'Admin');
+ setPendente({ user: data.user, token: data.token });
+ addToast({ type: 'success', title: 'Ambiente criado', message: data.message });
+ } else if (data.success) {
+ setCadastroMsg(data.message || '');
+ setCadastroEnviado(true);
+ } else {
+ addToast({ type: 'error', title: 'Não foi possível enviar', message: data.message || 'Tente novamente' });
+ }
+ } catch {
+ addToast({ type: 'error', title: 'Erro de Conexão', message: 'Falha na comunicação com o servidor' });
+ } finally {
+ setLoading(false);
+ }
+ };
+
+ const handleTrocarSenha = async (e: React.FormEvent) => {
+ e.preventDefault();
+ if (!pendente) return;
+ if (novaSenha.length < 8) {
+ addToast({ type: 'error', title: 'Atenção', message: 'A nova senha deve ter pelo menos 8 caracteres' });
+ return;
+ }
+ if (novaSenha !== confirmaSenha) {
+ addToast({ type: 'error', title: 'Atenção', message: 'A confirmação não confere com a nova senha' });
+ return;
+ }
+ setLoading(true);
+ try {
+ const res = await fetch('/api/usuario/trocar-senha', {
+ method: 'POST',
+ headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${pendente.token}` },
+ body: JSON.stringify({ senhaAtual: password, novaSenha })
+ });
+ const data = await res.json();
+ if (data.success && data.token) {
+ login({ ...pendente.user, mustChangePassword: false }, data.token);
+ addToast({ type: 'success', title: 'Senha alterada', message: `Bem-vindo, ${pendente.user.nome}!` });
+ window.location.href = '/dashboard';
+ } else {
+ addToast({ type: 'error', title: 'Não foi possível alterar', message: data.message || 'Tente novamente' });
+ }
+ } catch {
+ addToast({ type: 'error', title: 'Erro de Conexão', message: 'Falha na comunicação com o servidor' });
+ } finally {
+ setLoading(false);
+ }
+ };
 
  useEffect(() => {
    // Attempt focus after animations settle
@@ -39,6 +123,12 @@ export default function LoginPage() {
  const data = await res.json();
 
  if (data.success) {
+ if (data.user?.mustChangePassword) {
+ // Senha provisória: não efetiva o login até a troca da senha
+ setPendente({ user: data.user, token: data.token });
+ addToast({ type: 'info', title: 'Primeiro acesso', message: 'Defina uma nova senha para continuar' });
+ return;
+ }
  login(data.user, data.token);
  addToast({ type: 'success', title: 'Bem-vindo', message: `Olá, ${data.user.nome}!` });
  window.location.href = '/dashboard';
@@ -140,6 +230,95 @@ export default function LoginPage() {
  </div>
  </div>
 
+ {/* Seleção: cliente já cadastrado / ainda não sou cadastrado */}
+ {!pendente && (
+ <div className="mb-6 grid grid-cols-2 gap-1 bg-muted/60 border border-border rounded-md p-1" role="radiogroup" aria-label="Tipo de acesso">
+ <label className={`cursor-pointer text-center text-xs font-bold py-2.5 rounded transition-all ${modo === 'login' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>
+ <input type="radio" name="modo" className="sr-only" checked={modo === 'login'} onChange={() => { setModo('login'); setCadastroEnviado(false); }} />
+ Cliente já cadastrado
+ </label>
+ <label className={`cursor-pointer text-center text-xs font-bold py-2.5 rounded transition-all ${modo === 'cadastro' ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>
+ <input type="radio" name="modo" className="sr-only" checked={modo === 'cadastro'} onChange={() => setModo('cadastro')} />
+ Ainda não sou cadastrado
+ </label>
+ </div>
+ )}
+
+ {/* Troca obrigatória da senha provisória */}
+ {pendente && (
+ <form onSubmit={handleTrocarSenha} className="space-y-5">
+ <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 text-xs text-amber-900 font-medium leading-relaxed">
+ <strong>Primeiro acesso:</strong> por segurança, defina uma nova senha pessoal para continuar (mínimo de 8 caracteres, diferente da senha provisória).
+ </div>
+ <div className="space-y-2">
+ <label className="text-xs font-bold text-foreground ml-1">Nova senha</label>
+ <input type="password" autoComplete="new-password" value={novaSenha} onChange={e => setNovaSenha(e.target.value)}
+ className="w-full px-4 py-3 bg-card border border-border rounded-md focus:border-primary focus:ring-1 focus:ring-primary outline-none font-medium text-foreground shadow-sm" />
+ </div>
+ <div className="space-y-2">
+ <label className="text-xs font-bold text-foreground ml-1">Confirmar nova senha</label>
+ <input type="password" autoComplete="new-password" value={confirmaSenha} onChange={e => setConfirmaSenha(e.target.value)}
+ className="w-full px-4 py-3 bg-card border border-border rounded-md focus:border-primary focus:ring-1 focus:ring-primary outline-none font-medium text-foreground shadow-sm" />
+ </div>
+ <button type="submit" disabled={loading}
+ className="w-full py-3.5 bg-primary hover:bg-primary/90 text-primary-foreground rounded-md font-bold text-lg shadow-md transition-all disabled:opacity-70 flex items-center justify-center gap-3">
+ {loading ? <Loader2 className="animate-spin" size={24} /> : <>Salvar nova senha e entrar<ArrowRight size={20} strokeWidth={2.5} /></>}
+ </button>
+ </form>
+ )}
+
+ {/* Cadastro de novo cliente */}
+ {!pendente && modo === 'cadastro' && (
+ cadastroEnviado ? (
+ <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-5 text-sm text-emerald-900 font-medium leading-relaxed">
+ <h3 className="font-bold mb-1">Cadastro recebido!</h3>
+ {cadastroMsg}
+ <button type="button" onClick={() => { setModo('login'); setCadastroEnviado(false); }} className="mt-4 block text-xs font-bold underline">Voltar para o login</button>
+ </div>
+ ) : (
+ <form onSubmit={handleCadastro} className="space-y-4">
+ <p className="text-xs text-muted-foreground font-medium">Informe os dados da empresa. Seu ambiente será criado automaticamente e o login e a senha provisória serão enviados para o e-mail informado. Você entra no sistema em seguida, definindo uma nova senha.</p>
+ <div className="space-y-1.5">
+ <label className="text-xs font-bold text-foreground ml-1">Nome da empresa *</label>
+ <div className="relative"><Building2 className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground" size={15} />
+ <input type="text" value={cadastro.nome_empresa} onChange={e => setCadastro({ ...cadastro, nome_empresa: e.target.value })} maxLength={150}
+ className="w-full pl-12 pr-4 py-3 bg-card border border-border rounded-md focus:border-primary focus:ring-1 focus:ring-primary outline-none font-medium text-foreground shadow-sm" /></div>
+ </div>
+ <div className="space-y-1.5">
+ <label className="text-xs font-bold text-foreground ml-1">E-mail para receber o login e a senha *</label>
+ <div className="relative"><Mail className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground" size={15} />
+ <input type="email" value={cadastro.email} onChange={e => setCadastro({ ...cadastro, email: e.target.value })} maxLength={150} autoComplete="email"
+ className="w-full pl-12 pr-4 py-3 bg-card border border-border rounded-md focus:border-primary focus:ring-1 focus:ring-primary outline-none font-medium text-foreground shadow-sm" /></div>
+ </div>
+ <div className="grid grid-cols-2 gap-3">
+ <div className="space-y-1.5">
+ <label className="text-xs font-bold text-foreground ml-1">Responsável *</label>
+ <input type="text" value={cadastro.responsavel} onChange={e => setCadastro({ ...cadastro, responsavel: e.target.value })} maxLength={150}
+ className="w-full px-4 py-3 bg-card border border-border rounded-md focus:border-primary focus:ring-1 focus:ring-primary outline-none font-medium text-foreground shadow-sm" />
+ </div>
+ <div className="space-y-1.5">
+ <label className="text-xs font-bold text-foreground ml-1">Telefone</label>
+ <input type="tel" value={cadastro.telefone} onChange={e => setCadastro({ ...cadastro, telefone: e.target.value })} maxLength={30}
+ className="w-full px-4 py-3 bg-card border border-border rounded-md focus:border-primary focus:ring-1 focus:ring-primary outline-none font-medium text-foreground shadow-sm" />
+ </div>
+ </div>
+ <div className="space-y-1.5">
+ <label className="text-xs font-bold text-foreground ml-1">CNPJ</label>
+ <input type="text" value={cadastro.cnpj} onChange={e => setCadastro({ ...cadastro, cnpj: e.target.value })} maxLength={20}
+ className="w-full px-4 py-3 bg-card border border-border rounded-md focus:border-primary focus:ring-1 focus:ring-primary outline-none font-medium text-foreground shadow-sm" />
+ </div>
+ {/* Campo isca anti-robô (invisível) */}
+ <input type="text" tabIndex={-1} autoComplete="off" aria-hidden="true" value={cadastro.website}
+ onChange={e => setCadastro({ ...cadastro, website: e.target.value })} className="hidden" />
+ <button type="submit" disabled={loading}
+ className="w-full py-3.5 bg-primary hover:bg-primary/90 text-primary-foreground rounded-md font-bold text-lg shadow-md transition-all disabled:opacity-70 flex items-center justify-center gap-3">
+ {loading ? <Loader2 className="animate-spin" size={24} /> : <>Solicitar cadastro<ArrowRight size={20} strokeWidth={2.5} /></>}
+ </button>
+ </form>
+ )
+ )}
+
+ {!pendente && modo === 'login' && (
  <form onSubmit={handleSubmit} className="space-y-6">
  <div className="space-y-2">
  <label className="text-xs font-bold text-foreground ml-1">Usuário</label>
@@ -196,6 +375,7 @@ export default function LoginPage() {
  </button>
  </div>
  </form>
+ )}
 
  <div className="mt-12 text-center">
  <p className="text-xs font-medium text-muted-foreground/60">
