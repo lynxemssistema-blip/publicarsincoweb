@@ -844,7 +844,7 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  <button onClick={() => rejeitarSolicitacao(s)} className="px-2.5 py-1.5 rounded border border-amber-300 text-amber-700 font-semibold hover:bg-amber-50">Rejeitar</button>
  </>
  )}
- <button onClick={() => excluirSolicitacao(s)} title="Excluir este pedido de inclusão" className="px-2.5 py-1.5 rounded border border-red-300 text-red-600 font-semibold hover:bg-red-50 flex items-center gap-1"><Trash2 size={12} /> Excluir</button>
+ <button onClick={() => excluirSolicitacao(s)} disabled={s.status === 'APROVADA'} title={s.status === 'APROVADA' ? 'Pedido aprovado: não pode ser excluído' : 'Excluir este pedido de inclusão'} className="px-2.5 py-1.5 rounded border border-red-300 text-red-600 font-semibold hover:bg-red-50 flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"><Trash2 size={12} /> Excluir</button>
  </div>
  </td>
  </tr>

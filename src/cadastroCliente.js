@@ -56,6 +56,72 @@ async function enviarEmail(to, subject, html) {
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// ---------------------------------------------------------------
+// Aviso por WhatsApp ao administrador a cada novo pedido de inclusão de cliente.
+// Número padrão: +55 (31) 97180-0080 (variável ADMIN_WHATSAPP, somente dígitos com DDI).
+// Provedor (WHATSAPP_PROVIDER):
+//   callmebot -> gratuito, para número pessoal. Requer CALLMEBOT_APIKEY
+//                (o destinatário envia "I allow callmebot to send me messages" para +34 644 51 95 23 e recebe a chave).
+//   cloudapi  -> WhatsApp Business Cloud API (Meta). Requer WHATSAPP_TOKEN, WHATSAPP_PHONE_ID e
+//                WHATSAPP_TEMPLATE (modelo aprovado com 4 variáveis: empresa, responsável, e-mail, situação).
+// Sem provedor configurado nada é enviado (apenas registra no log).
+// ---------------------------------------------------------------
+const ADMIN_WHATSAPP = (process.env.ADMIN_WHATSAPP || '5531971800080').replace(/\D/g, '');
+
+async function notificarWhatsApp(dados) {
+    const provedor = String(process.env.WHATSAPP_PROVIDER || '').toLowerCase();
+    if (!provedor) {
+        console.log('[Cadastro] Aviso por WhatsApp não enviado: WHATSAPP_PROVIDER não configurado.');
+        return { enviado: false, erro: 'WhatsApp não configurado' };
+    }
+    const texto = `Novo pedido de inclusão de cliente no SincoWeb\n` +
+        `Empresa: ${dados.empresa}\nResponsável: ${dados.responsavel}\nE-mail: ${dados.email}\nSituação: ${dados.situacao}`;
+    try {
+        let resp;
+        if (provedor === 'callmebot') {
+            if (!process.env.CALLMEBOT_APIKEY) return { enviado: false, erro: 'CALLMEBOT_APIKEY não configurada' };
+            const url = `https://api.callmebot.com/whatsapp.php?phone=${ADMIN_WHATSAPP}` +
+                `&text=${encodeURIComponent(texto)}&apikey=${encodeURIComponent(process.env.CALLMEBOT_APIKEY)}`;
+            resp = await fetch(url, { signal: AbortSignal.timeout(15000) });
+        } else if (provedor === 'cloudapi') {
+            const { WHATSAPP_TOKEN, WHATSAPP_PHONE_ID, WHATSAPP_TEMPLATE } = process.env;
+            if (!WHATSAPP_TOKEN || !WHATSAPP_PHONE_ID || !WHATSAPP_TEMPLATE) {
+                return { enviado: false, erro: 'WHATSAPP_TOKEN, WHATSAPP_PHONE_ID e WHATSAPP_TEMPLATE são obrigatórios' };
+            }
+            resp = await fetch(`https://graph.facebook.com/v20.0/${WHATSAPP_PHONE_ID}/messages`, {
+                method: 'POST',
+                headers: { 'Authorization': `Bearer ${WHATSAPP_TOKEN}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    messaging_product: 'whatsapp',
+                    to: ADMIN_WHATSAPP,
+                    type: 'template',
+                    template: {
+                        name: WHATSAPP_TEMPLATE,
+                        language: { code: process.env.WHATSAPP_TEMPLATE_LANG || 'pt_BR' },
+                        components: [{
+                            type: 'body',
+                            parameters: [dados.empresa, dados.responsavel, dados.email, dados.situacao]
+                                .map(t => ({ type: 'text', text: String(t || '-').substring(0, 100) }))
+                        }]
+                    }
+                }),
+                signal: AbortSignal.timeout(15000)
+            });
+        } else {
+            return { enviado: false, erro: `Provedor de WhatsApp desconhecido: ${provedor}` };
+        }
+        if (!resp.ok) {
+            const corpo = (await resp.text()).substring(0, 200);
+            console.error(`[Cadastro] WhatsApp (${provedor}) respondeu ${resp.status}: ${corpo}`);
+            return { enviado: false, erro: `HTTP ${resp.status}` };
+        }
+        return { enviado: true };
+    } catch (err) {
+        console.error('[Cadastro] Falha ao enviar WhatsApp:', err.message);
+        return { enviado: false, erro: err.message };
+    }
+}
+
 function slugify(txt, max = 20) {
     return String(txt || '')
         .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -308,6 +374,11 @@ module.exports = function registerCadastroCliente(app, deps) {
             const baseUrl = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
             const r = await provisionarSolicitacao(s, baseUrl);
 
+            // Aviso ao administrador (não bloqueia nem falha o cadastro)
+            notificarWhatsApp({
+                empresa: empresa, responsavel: resp, email: mail,
+                situacao: r.ok ? 'Ambiente criado automaticamente' : (r.codigo === 'DUPLICADA' ? 'Recusado: nome já cadastrado' : 'Aguardando criação do banco na UOL')
+            }).catch(() => {});
             if (r.ok) {
                 return res.json({
                     success: true,
@@ -442,11 +513,16 @@ module.exports = function registerCadastroCliente(app, deps) {
     // ---------------------------------------------------------------
     app.delete('/api/admin/solicitacoes/:id', authenticateAdmin, async (req, res) => {
         try {
-            const afetadas = await withCentral(async (conn) => {
-                const [r] = await conn.execute('DELETE FROM solicitacoes_cadastro WHERE id = ?', [req.params.id]);
-                return r.affectedRows;
+            const resultado = await withCentral(async (conn) => {
+                const [r] = await conn.execute("DELETE FROM solicitacoes_cadastro WHERE id = ? AND status <> 'APROVADA'", [req.params.id]);
+                if (r.affectedRows) return 'OK';
+                const [ex] = await conn.execute('SELECT status FROM solicitacoes_cadastro WHERE id = ?', [req.params.id]);
+                return ex.length ? 'APROVADA' : 'NAO_ENCONTRADA';
             });
-            if (!afetadas) return res.status(404).json({ success: false, message: 'Solicitação não encontrada.' });
+            if (resultado === 'APROVADA') {
+                return res.status(409).json({ success: false, message: 'Pedido já aprovado: não pode ser excluído.' });
+            }
+            if (resultado === 'NAO_ENCONTRADA') return res.status(404).json({ success: false, message: 'Solicitação não encontrada.' });
             res.json({ success: true, message: 'Pedido de inclusão excluído.' });
         } catch (err) {
             console.error('[Cadastro] Erro ao excluir solicitação:', err);

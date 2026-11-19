@@ -249,6 +249,10 @@ export default function LoginPage() {
  <form onSubmit={handleTrocarSenha} className="space-y-5">
  <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 text-xs text-amber-900 font-medium leading-relaxed">
  <strong>Primeiro acesso:</strong> por segurança, defina uma nova senha pessoal para continuar (mínimo de 8 caracteres, diferente da senha provisória).
+ <div className="mt-2 p-2 bg-white/70 rounded border border-amber-300">
+ Seu <strong>login</strong> para os próximos acessos é: <strong className="select-all text-sm">{pendente.user?.login}</strong>
+ <div className="text-[11px] font-normal">Anote este login. Ele é diferente do nome da empresa.</div>
+ </div>
  </div>
  <div className="space-y-2">
  <label className="text-xs font-bold text-foreground ml-1">Nova senha</label>
