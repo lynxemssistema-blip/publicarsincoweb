@@ -2743,6 +2743,28 @@ async function criarBancoTenant(body) {
     const port = db_port || 3306;
     let targetConn;
 
+    // 0. O host do banco é único por cliente (ex.: lynxlocal.mysql.uhserver.com): não permite repetir
+    try {
+        const hostNorm = String(db_host).trim().toLowerCase();
+        const [hostDup] = await pool.executeOnDefault(
+            'SELECT id, nome_cliente FROM conexoes_bancos WHERE LOWER(TRIM(db_host)) = ? LIMIT 1',
+            [hostNorm]
+        );
+        if (hostDup.length > 0) {
+            return {
+                status: 409,
+                json: {
+                    success: false,
+                    code: 'HOST_DUPLICADO',
+                    message: `O host '${hostNorm}' já está cadastrado para o cliente '${hostDup[0].nome_cliente}'. Cada cliente deve ter um host exclusivo.`
+                }
+            };
+        }
+    } catch (dupErr) {
+        console.error('[Tenant Init] Falha ao verificar host duplicado:', dupErr.message);
+        return { status: 500, json: { success: false, message: 'Não foi possível verificar se o host já está cadastrado: ' + dupErr.message } };
+    }
+
     // 1. Validar e testar conexão com o banco de dados na UOL Host
     try {
         targetConn = await mysql.createConnection({

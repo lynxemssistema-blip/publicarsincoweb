@@ -261,6 +261,13 @@ module.exports = function registerCadastroCliente(app, deps) {
 
             // Valida o banco na UOL, registra e clona a estrutura
             const r = await criarBancoTenant(dados);
+            if (!r.json.success && r.json.code === 'HOST_DUPLICADO') {
+                await central.execute(
+                    "UPDATE solicitacoes_cadastro SET status = 'DUPLICADA', observacao = ? WHERE id = ?",
+                    [String(r.json.message || '').substring(0, 255), s.id]
+                );
+                return { ok: false, codigo: 'DUPLICADA', motivo: 'Já existe um cliente cadastrado com este nome. Use outro nome ou entre com o seu login.' };
+            }
             if (!r.json.success) {
                 await central.execute(
                     "UPDATE solicitacoes_cadastro SET status = 'AGUARDANDO_BANCO', observacao = ? WHERE id = ?",
